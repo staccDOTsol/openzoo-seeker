@@ -1,7 +1,11 @@
-/* grokui-on-a-phone: threads + chat + wallet.
-   Attach binds files. Chat spills the transcript prefix (Claude / npx openzoo
-   claude path) and later turns send a short tail + context id — never the
-   growing thread together with x-hrr-context. */
+/* grokui-on-a-phone: threads + chat + wallet + cloud Agent IDE.
+   Chat: attach binds files; later turns spill a short tail + context id —
+   never the growing thread together with x-hrr-context. Pay path is
+   x402-tokens.fly.dev + MWA.
+   Agent: cloud code-server + Cline from POST/GET /api/ide/session on
+   zoo.openzoo.fun. Host gate is a subscription Bearer, not a wallet token.
+   Load the minted { url } in the Agent webview. Never ANTHROPIC_API_KEY.
+   Never an open / hardcoded IDE URL. */
 (function () {
   'use strict';
 
@@ -19,6 +23,8 @@
   var Auto = window.OpenZooAuto;
   var AUTO_MODEL = (Auto && Auto.AUTO_MODEL) || 'openzoo/auto';
   var Think = window.OpenZooThink;
+  var Sub = window.OpenZooSub;
+  var Ide = window.OpenZooIde;
 
   function $(id) { return document.getElementById(id); }
 
@@ -32,6 +38,7 @@
       threads: state.threads,
       activeId: state.activeId,
       model: $('model') && $('model').value,
+      mode: t && t.mode,
       tier: t && t.tier,
       race: t && t.race,
       raceNeed: t && t.raceNeed
@@ -90,6 +97,8 @@
       memory: null,
       spillCorpus: '',
       preview: '',
+      mode: 'chat',
+      ideSessionId: null,
       tier: spend.tier,
       race: spend.race,
       raceNeed: spend.raceNeed
@@ -283,6 +292,151 @@
     };
   }
 
+  function runMode(thread) {
+    return (thread && thread.mode) === 'agent' ? 'agent' : 'chat';
+  }
+
+  function isAgent(thread) {
+    return runMode(thread || active()) === 'agent';
+  }
+
+  function subRec() {
+    return Sub ? Sub.loadSubscription() : null;
+  }
+
+  function hasAgentKey() {
+    return !!(Sub && Sub.hasSubscriptionKey(subRec()));
+  }
+
+  function paintSubStatus() {
+    var el = $('subStatus');
+    if (!el || !Sub) return;
+    var view = Sub.subscriptionPublicView(subRec());
+    el.textContent = view.active
+      ? (view.label + ' — Agent IDE uses this Bearer. Chat still pays via x402.')
+      : 'No key — Agent IDE stays closed. Chat still pays via x402.';
+  }
+
+  async function ingestSubPaste() {
+    if (!Sub) return;
+    var raw = ($('subKey') && $('subKey').value) || '';
+    var parsed = Sub.parseSubscriptionPaste(raw);
+    if (parsed.error) {
+      toast(parsed.error === 'empty' ? 'paste a key' : parsed.error);
+      return;
+    }
+    if (parsed.session) {
+      setBanner('checking subscription…');
+      try {
+        var body = await Sub.fetchBillingKey(parsed.session);
+        var ingested = Sub.ingestBillingKeyResponse(body, { session: parsed.session });
+        if (ingested.pending) {
+          setBanner('That checkout is still confirming.');
+          return;
+        }
+        if (!ingested.ok) {
+          setBanner(ingested.error || 'no key yet');
+          return;
+        }
+      } catch (e) {
+        setBanner(e.message || 'could not fetch billing key');
+        return;
+      }
+    } else {
+      Sub.saveSubscription({ key: parsed.key });
+    }
+    if ($('subKey')) $('subKey').value = '';
+    paintSubStatus();
+    setBanner('Subscription key saved. Agent IDE uses the Bearer; Chat still pays via x402.');
+    if (isAgent(active())) {
+      openAgentIde(active()).catch(function (e) { handleIdeError(active(), e); });
+    }
+    toast('key saved');
+    renderHeader();
+  }
+
+  function clearSubKey() {
+    if (Sub) Sub.clearSubscription();
+    var t = active();
+    if (t) t.ideSessionId = null;
+    unloadIdeFrame();
+    saveStore();
+    paintSubStatus();
+    setBanner('Subscription key removed. Agent IDE stays closed until you paste one.');
+    renderHeader();
+    setAgentChrome();
+  }
+
+  function ideCtx() {
+    return { subscription: subRec() };
+  }
+
+  function unloadIdeFrame() {
+    var frame = $('agentFrame');
+    if (!frame) return;
+    frame.removeAttribute('data-src');
+    frame.removeAttribute('src');
+  }
+
+  function loadIdeFrame(sess) {
+    var frame = $('agentFrame');
+    if (!frame || !Ide) return;
+    var src = Ide.frameSrc(sess);
+    if (frame.getAttribute('data-src') === src) return;
+    frame.setAttribute('data-src', src);
+    frame.src = src;
+  }
+
+  function setAgentChrome() {
+    var on = isAgent(active());
+    document.body.classList.toggle('agent-ide', on);
+    document.body.classList.toggle('ide-need-key', on && !hasAgentKey());
+    var pane = $('agentPane');
+    if (pane) pane.hidden = !on;
+    var bar = $('bar');
+    if (bar) bar.hidden = on;
+  }
+
+  function handleIdeError(thread, e) {
+    if (thread) thread.ideSessionId = null;
+    unloadIdeFrame();
+    saveStore();
+    setAgentChrome();
+    var code = e && e.code;
+    if (code === 'ide-no-key' || code === 'ide-unauthorized') {
+      setBanner(e.message || 'No subscription key — Agent IDE needs an OpenZoo subscription Bearer.');
+      openWallet();
+      return;
+    }
+    setBanner((e && e.message) || 'Agent IDE could not open.');
+  }
+
+  async function openAgentIde(thread) {
+    setAgentChrome();
+    if (!isAgent(thread)) return false;
+    if (!hasAgentKey()) {
+      unloadIdeFrame();
+      setBanner('No subscription key — Agent IDE needs an OpenZoo subscription Bearer. Paste one in wallet.');
+      openWallet();
+      return false;
+    }
+    if (!Ide) {
+      setBanner('Agent IDE client missing.');
+      return false;
+    }
+    setBanner('opening Agent IDE…');
+    var sess = await Ide.ensureSession(Object.assign(ideCtx(), {
+      threadId: thread.id,
+      name: thread.name
+    }));
+    thread.ideSessionId = sess.id || null;
+    saveStore();
+    loadIdeFrame(sess);
+    setBanner('');
+    setAgentChrome();
+    return true;
+  }
+
   window.addEventListener('message', function (event) {
     if (event.source !== window.parent) return;
     var data = event.data;
@@ -443,6 +597,30 @@
     raceSel.title = autoOn
       ? 'Pin a real model to race this tier. Auto is one server-classified call.'
       : 'Ask N models from the tier at once. First X countable back are judged. You pay for every entrant.';
+    var modeSel = $('modeSel');
+    if (modeSel) {
+      modeSel.value = runMode(t);
+      modeSel.className = 'dial' + (isAgent(t) ? ' hot' : '');
+    }
+    var inp = $('inp');
+    if (inp) inp.placeholder = 'Message';
+    if (isAgent(t)) {
+      raceSel.disabled = true;
+      raceSel.className = 'dial pinned';
+      raceSel.title = 'Agent is cloud code-server + Cline — race stays on Chat.';
+      if (tierSel) {
+        tierSel.disabled = true;
+        tierSel.className = 'dial pinned';
+      }
+      if (modelSel) {
+        modelSel.disabled = true;
+        modelSel.className = 'dial pinned';
+      }
+    } else {
+      raceSel.disabled = false;
+      if (tierSel) tierSel.disabled = false;
+    }
+    setAgentChrome();
   }
 
   function renderHud() {
@@ -471,7 +649,7 @@
     if (!t.messages.length) {
       var welcome = document.createElement('div');
       welcome.className = 'row bot';
-      welcome.innerHTML = '<div class="bubble">Threads, chat, and your wallet — same product as the desktop client. Attach files, a folder, or notes; the app keeps them with this thread. Pay from the connected wallet.</div>';
+      welcome.innerHTML = '<div class="bubble">Chat is completions from your wallet (x402 + MWA). Agent is cloud code-server + Cline — POST/GET /api/ide/session with a subscription Bearer, then the minted URL loads in the Agent webview. No key means no IDE. Never ANTHROPIC_API_KEY. Never an open URL.</div>';
       log.appendChild(welcome);
       return;
     }
@@ -542,6 +720,11 @@
     renderLog();
     renderAttach();
     updateSend();
+    setAgentChrome();
+    var frame = $('agentFrame');
+    if (isAgent(active()) && hasAgentKey() && frame && !frame.getAttribute('data-src')) {
+      openAgentIde(active()).catch(function (e) { handleIdeError(active(), e); });
+    }
   }
 
   function updateSend() {
@@ -573,7 +756,7 @@
       var f = files[i];
       var path = f.webkitRelativePath || f.name;
       var content = (looksText(f) && f.size < 400000) ? await readFileAsText(f) : null;
-      pendingFiles.push({ name: path, size: f.size, content: content });
+      pendingFiles.push({ name: path, size: f.size, content: content, file: f });
     }
     renderAttach();
     updateSend();
@@ -878,11 +1061,19 @@
   async function submit() {
     var text = $('inp').value.trim();
     if ((!text && !pendingFiles.length) || state.busy) return;
+    var t = active();
+    if (isAgent(t)) {
+      try {
+        await openAgentIde(t);
+      } catch (e) {
+        handleIdeError(t, e);
+      }
+      return;
+    }
     if (!wallet.address) {
       setBanner('Connect a wallet on the shell first — chat is paid from your wallet.');
       return;
     }
-    var t = active();
     var corpus = corpusFromPending();
     pendingFiles = [];
     $('inp').value = '';
@@ -995,6 +1186,14 @@
         render();
         return;
       }
+      if (e && (e.code === 'ide-no-key' || e.code === 'ide-unauthorized' || e.code === 'ide-no-url' || e.code === 'ide-open-url')) {
+        handleIdeError(t, e);
+        t.messages.pop();
+        saveStore();
+        state.busy = false;
+        render();
+        return;
+      }
       if (isFundPrompt(e)) {
         t.messages.pop();
         saveStore();
@@ -1045,6 +1244,7 @@
     } catch (e) {
       body.textContent = OpenZooPay.humanizeError(e.message || e);
     }
+    paintSubStatus();
   }
 
   async function topUpNow() {
@@ -1078,7 +1278,24 @@
     if (e.target === $('walletOverlay')) $('walletOverlay').classList.remove('show');
   });
   $('topUpBtn').onclick = topUpNow;
+  if ($('subSave')) $('subSave').onclick = ingestSubPaste;
+  if ($('subClear')) $('subClear').onclick = clearSubKey;
   $('leaveBtn').onclick = function () { parent.postMessage({ type: 'wallet-exit' }, '*'); };
+    if ($('modeSel')) {
+    $('modeSel').onchange = function () {
+      var t = active();
+      t.mode = $('modeSel').value === 'agent' ? 'agent' : 'chat';
+      saveStore();
+      setDials();
+      renderLog();
+      if (t.mode === 'agent') {
+        openAgentIde(t).catch(function (e) { handleIdeError(t, e); });
+      } else {
+        setBanner('');
+        setAgentChrome();
+      }
+    };
+  }
   $('plusBtn').onclick = function (e) {
     e.stopPropagation();
     $('plusMenu').classList.toggle('show');
@@ -1150,6 +1367,7 @@
   // Chrome is painted. Do not wait on fly.dev /v1/models — dismiss the
   // shell's #oz-boot overlay now, then fetch the catalog in the background.
   try { parent.postMessage({ type: 'openzoo-chrome-ready' }, '*'); } catch (_) {}
+  paintSubStatus();
   loadModels();
 
   document.addEventListener('visibilitychange', function () {

@@ -1,3 +1,9 @@
+<a href="https://fullstacc.fun"><img src="https://fullstacc.fun/hero.svg" alt="FullStacc Radio — Night Shift 24/7. Listen live." width="100%"></a>
+
+▶ **[Listen live — FullStacc Radio 24/7](https://fullstacc.fun)** · [Embed the player](https://fullstacc.fun/embed) · [Stream URL](https://fullstacc.fun/stream)
+
+---
+
 # OpenZoo Seeker
 
 The desktop [grokui](https://github.com/staccDOTsol/openzoo) client on a [Solana Seeker](https://solanamobile.com/) (or any Android phone with an MWA wallet). Threads, chat, and **your** wallet. You pay per call via Mobile Wallet Adapter. There is no burner key on disk.
@@ -20,7 +26,46 @@ This repository is a fork of [FreeSolDev/CordovaSeeker](https://github.com/FreeS
 └────────────────────────────────────────────┘
 ```
 
-The shell owns the wallet. The UI never sees a key. There is no local `:8402` sidecar and no iframe of `openzoo.fun`.
+The shell owns the wallet. The UI never sees a key. There is no local `:8402` sidecar and no iframe of `openzoo.fun`. Chat stays on the bundled UI and still pays via **x402 + MWA**. **Agent** is cloud **code-server + Cline** on `https://zoo.openzoo.fun` — `POST`/`GET` `/api/ide/session` with the subscription Bearer, then the minted `{ url }` loads in the Agent webview. Phones cannot pack a local IDE. MWA identity stays `https://openzoo.fun`.
+
+## Agent (cloud code-server + Cline)
+
+Phones cannot pack an IDE. Agent is a remote code-server + Cline session. Host access is gated on `/api/ide/session`:
+
+```
+Authorization: Bearer <OpenZoo subscription key>
+```
+
+`POST` or `GET` `/api/ide/session` → `{ url, password?, id }`. The app loads `url` in `#agentFrame`. On a handheld that webview is **full-bleed** (`viewport-fit=cover`) and fills Agent mode — no nested desktop IDE letterbox. The Chat composer is hidden in Agent mode. No key → no session. The dummy gateway string `Bearer openzoo-seeker` is **not** a subscription key. Never `ANTHROPIC_API_KEY`. Never an open / hardcoded IDE URL. Agent IDE uses the **subscription Bearer**, not a wallet token. x402 + MWA stays the **Chat** pay path (`https://x402-tokens.fly.dev`).
+
+Paste the key (or a `https://zoo.openzoo.fun/billing/done?session=…` URL) in the wallet sheet. Chat keeps working without it.
+
+### Door routes (zoo.openzoo.fun)
+
+Do not invent `/ide/session` or a second path set. The door is `/api/ide/session`. Do not load a public IDE URL.
+
+| method | path | body |
+|---|---|---|
+| `POST` | `/api/ide/session` | `{ threadId?, name? }` → `{ url, password?, id }` |
+| `GET` | `/api/ide/session` | → `{ url, password?, id }` (reuse) |
+
+Every `/api/ide/session` call sends `Authorization: Bearer <subscription key>`.
+
+| method | path | auth | what |
+|---|---|---|---|
+| `GET` | `https://zoo.openzoo.fun/api/billing/tiers` | none | live plans |
+| `GET` | `https://zoo.openzoo.fun/api/billing/key?session=` | none | poll checkout → key |
+
+Existing Chat / pay path is unchanged:
+
+| method | origin | what |
+|---|---|---|
+| `GET` | `https://x402-tokens.fly.dev/v1/models` | catalog |
+| `POST` | `https://x402-tokens.fly.dev/v1/chat/completions` | Chat + race (x402 + MWA) |
+| `POST` | `https://x402-tokens.fly.dev/v1/hrr/bind` | Chat attach / spill |
+| `POST` | `https://x402-tokens.fly.dev/v1/pay/build` | unsigned payment tx |
+
+Agent is the IDE webview. Chat attach still binds/spills. Race stays on Chat.
 
 Attach is abstract: you drop files, a folder, or notes. The app keeps a corpus with that thread behind the scenes. Chat uses the same Claude / `npx openzoo claude` spill path: a context id per thread, older turns bound once, later calls send a short tail plus that id. Completions never pair `x-hrr-context` with the growing messages array. The screen never shows context ids, bind routes, or wrap-twin homework. HUD savings is `directUsd / spentUsd`, not a running sum of `savesVsDirect`.
 
